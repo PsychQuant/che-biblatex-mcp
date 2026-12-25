@@ -7,7 +7,7 @@ import MCP
 
 public actor CheBiblatexMCPServer {
     private let server: Server
-    private let transport: StdioTransport
+    private let transport: AnsweringTransport
 
     public init() async throws {
         server = Server(
@@ -16,7 +16,8 @@ public actor CheBiblatexMCPServer {
             capabilities: .init(tools: .init()),
             configuration: .handshake
         )
-        transport = StdioTransport()
+        // No limit on the length of a message, as before swift-sdk 1.0.0: a longer one would end the server.
+        transport = AnsweringTransport(StdioTransport(maximumMessageLength: .max))
         await registerHandlers()
     }
 

@@ -11,7 +11,8 @@ struct StdioServerProcessTests {
     ///
     /// Not a timing test. It asks for one interval in which the server was not scheduled at all. A server that is
     /// blocked until input arrives gives one however busy the Mac is, because only its own threads can add to the
-    /// count. A server that polls does not, so it runs out of intervals.
+    /// count. A server that wakes up more often than once per interval runs out of intervals; one that wakes up
+    /// less often than that is not noticed.
     // spectra-scenario: stdio-server / No input after the handshake / One quiet interval
     @Test func `An idle server stops being scheduled until input arrives`() throws {
         let server = try ServerProcess()
@@ -44,6 +45,43 @@ struct StdioServerProcessTests {
         #expect(try ServerProcess().finish() == 0)
     }
 
+    // spectra-scenario: stdio-server / The input cannot be read / A directory as the input
+    @Test func `The server reports an input that it cannot read`() throws {
+        let directory = open("/", O_RDONLY)
+        try #require(directory >= 0)
+        let server = try ServerProcess(standardInput: FileHandle(fileDescriptor: directory, closeOnDealloc: true))
+        #expect(try server.finish() == 1)
+    }
+
+    // spectra-scenario: stdio-server / The client stops reading / A request after the output is closed
+    @Test func `The server stays until its input ends when nobody reads its output`() throws {
+        let server = try ServerProcess()
+        try server.initialize()
+        try server.stopReading()
+        try server.send(["jsonrpc": "2.0", "id": 2, "method": "ping"])
+        #expect(try server.finish() == 0)
+    }
+
+    // spectra-scenario: stdio-server / The input ends while requests are running / Requests and the end in one write
+    @Test func `Requests are answered when the input ends right after them`() throws {
+        let server = try ServerProcess()
+        let answers = try server.answers(toLast: [ServerProcess.initialization(id: 1)] + (2...21).map {
+            ["jsonrpc": "2.0", "id": $0, "method": "tools/list"]
+        })
+        #expect(Set(answers.compactMap { $0["id"] as? Int }) == Set(1...21))
+        #expect(answers.allSatisfy { $0["result"] != nil })
+        #expect(try server.finish() == 0)
+    }
+
+    // spectra-scenario: stdio-server / A long message / Longer than the SDK's default limit
+    @Test func `A message longer than 16 MiB is answered`() throws {
+        let server = try ServerProcess()
+        try server.initialize()
+        let padding = String(repeating: "a", count: 17 << 20)
+        #expect(try server.request("ping", params: ["_meta": ["padding": padding]])["result"] != nil)
+        #expect(try server.finish() == 0)
+    }
+
     // spectra-scenario: stdio-server / Protocol version / Requested and answered versions
     @Test(arguments: [
         ("2024-11-05", "2024-11-05"),
@@ -56,6 +94,53 @@ struct StdioServerProcessTests {
     func `Initialize negotiates the protocol version`(requested: String, answered: String) throws {
         let server = try ServerProcess()
         #expect(try server.initialize(protocolVersion: requested) == answered)
+        #expect(try server.finish() == 0)
+    }
+
+    // spectra-scenario: stdio-server / A tool call fails / A call without its arguments
+    @Test func `A tool call that fails says so in its result`() throws {
+        let server = try ServerProcess()
+        try server.initialize()
+        let answer = try server.request("tools/call", params: ["name": "bib_get_entry", "arguments": [String: Any]()])
+        #expect((answer["result"] as? [String: Any])?["isError"] as? Bool == true)
+        #expect(try server.finish() == 0)
+    }
+
+    // spectra-scenario: stdio-server / A request cannot be carried out / Messages and errors
+    @Test(arguments: [
+        ("not JSON", nil, -32700),
+        (#"{"jsonrpc":"2.0","id":1.5,"method":"ping"}"#, nil, -32600),
+        (#"{"id":9,"method":"ping"}"#, 9, -32600),
+        (#"{"jsonrpc":"2.0","id":9,"method":"no/such"}"#, 9, -32601),
+        (#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{}}"#, 9, -32602),
+        (#"{"jsonrpc":"2.0","id":9,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}"#, 9, -32022),
+    ])
+    func `A message that cannot be carried out gets an error`(message: String, id: Int?, code: Int) throws {
+        let server = try ServerProcess()
+        try server.initialize()
+        let answer = try server.answer(toLine: message)
+        #expect(answer["id"] as? Int == id)
+        #expect(answer["id"] != nil, "An answer without an id names it as null")
+        #expect((answer["error"] as? [String: Any])?["code"] as? Int == code)
+
+        // The message did not end the session.
+        #expect(try server.request("ping")["result"] != nil)
+        #expect(try server.finish() == 0)
+    }
+
+    // spectra-scenario: stdio-server / Text that looks like a data URL / The title of a new entry
+    @Test func `A title that looks like a data URL is written as sent`() throws {
+        let bibFile = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).bib")
+        defer { try? FileManager.default.removeItem(at: bibFile) }
+        try Data().write(to: bibFile)
+
+        let server = try ServerProcess()
+        try server.initialize()
+        let answer = try server.request("tools/call", params: ["name": "bib_add_entry", "arguments": [
+            "file_path": bibFile.path(percentEncoded: false), "entry_type": "article", "key": "doe2020",
+            "fields": ["author": "Doe, Jane", "title": "data: survey of mothers, 2020"],
+        ]])
+        #expect(try String(contentsOf: bibFile, encoding: .utf8).contains("data: survey of mothers, 2020"), "\(answer)")
         #expect(try server.finish() == 0)
     }
 
@@ -76,11 +161,12 @@ struct StdioServerProcessTests {
         ])
 
         let call = try #require(try server.request("tools/call", params: [
-            "name": "bib_list_entries", "arguments": ["file_path": bibFile.path()],
+            "name": "bib_list_entries", "arguments": ["file_path": bibFile.path(percentEncoded: false)],
         ])["result"] as? [String: Any])
         let text = try #require((call["content"] as? [[String: Any]])?.first?["text"] as? String)
         #expect(text.contains("[doe2020]"))
         #expect(text.contains("A made-up title"))
+        #expect(call["isError"] as? Bool != true)
         #expect(try server.finish() == 0)
     }
 }
@@ -100,10 +186,11 @@ private final class ServerProcess {
     private var unread = Data()
     private var lastID = 0
 
-    init() throws {
+    /// - Parameter standardInput: What the server reads instead of the messages of this client.
+    init(standardInput: FileHandle? = nil) throws {
         process.executableURL = Bundle(for: ServerProcess.self).bundleURL
             .deletingLastPathComponent().appending(path: "CheBiblatexMCP")
-        process.standardInput = input
+        process.standardInput = standardInput ?? input
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
         // A write to a server that has ended then throws, instead of ending the test run with SIGPIPE.
@@ -118,24 +205,52 @@ private final class ServerProcess {
     /// Performs the handshake and returns the protocol version the server answers.
     @discardableResult
     func initialize(protocolVersion: String = "2025-11-25") throws -> String {
-        let response = try request("initialize", params: [
-            "protocolVersion": protocolVersion, "capabilities": [String: Any](),
-            "clientInfo": ["name": "tests", "version": "1"],
-        ])
+        lastID += 1
+        try send(Self.initialization(id: lastID, protocolVersion: protocolVersion))
+        let response = try nextAnswer()
         try send(["jsonrpc": "2.0", "method": "notifications/initialized"])
         let result = try #require(response["result"] as? [String: Any], "\(response)")
         return try #require(result["protocolVersion"] as? String)
     }
 
+    static func initialization(id: Int, protocolVersion: String = "2025-11-25") -> [String: Any] {
+        ["jsonrpc": "2.0", "id": id, "method": "initialize", "params": [
+            "protocolVersion": protocolVersion, "capabilities": [String: Any](),
+            "clientInfo": ["name": "tests", "version": "1"],
+        ]]
+    }
+
     func request(_ method: String, params: [String: Any] = [:]) throws -> [String: Any] {
         lastID += 1
         try send(["jsonrpc": "2.0", "id": lastID, "method": method, "params": params])
-        let response = try #require(try JSONSerialization.jsonObject(with: readLine()) as? [String: Any])
+        let response = try nextAnswer()
         try #require(response["id"] as? Int == lastID, "\(response)")
         return response
     }
 
-    /// Ends the server's input and returns its exit status.
+    func answer(toLine line: String) throws -> [String: Any] {
+        try input.fileHandleForWriting.write(contentsOf: Data((line + "\n").utf8))
+        return try nextAnswer()
+    }
+
+    /// Sends the messages and the end of input together, and returns everything the server still answers.
+    func answers(toLast messages: [[String: Any]]) throws -> [[String: Any]] {
+        try input.fileHandleForWriting.write(contentsOf: messages.reduce(into: Data()) { data, message in
+            data += try JSONSerialization.data(withJSONObject: message) + Data("\n".utf8)
+        })
+        try input.fileHandleForWriting.close()
+        var answers: [[String: Any]] = []
+        while let line = try readLine() {
+            answers.append(try #require(try JSONSerialization.jsonObject(with: line) as? [String: Any]))
+        }
+        return answers
+    }
+
+    func stopReading() throws {
+        try output.fileHandleForReading.close()
+    }
+
+    /// Ends the server's input, unless that is done, and returns its exit status.
     func finish() throws -> Int32 {
         try input.fileHandleForWriting.close()
         let deadline = Date(timeIntervalSinceNow: Self.hangLimit)
@@ -156,11 +271,17 @@ private final class ServerProcess {
         return info.pti_csw
     }
 
-    private func send(_ message: [String: Any]) throws {
+    func send(_ message: [String: Any]) throws {
         try input.fileHandleForWriting.write(contentsOf: JSONSerialization.data(withJSONObject: message) + Data("\n".utf8))
     }
 
-    private func readLine() throws -> Data {
+    private func nextAnswer() throws -> [String: Any] {
+        let line = try #require(try readLine(), "The server closed its output")
+        return try #require(try JSONSerialization.jsonObject(with: line) as? [String: Any])
+    }
+
+    /// The next line of the server's output, or nil at its end.
+    private func readLine() throws -> Data? {
         while true {
             if let newline = unread.firstIndex(of: UInt8(ascii: "\n")) {
                 defer { unread = Data(unread[(newline + 1)...]) }
@@ -171,7 +292,7 @@ private final class ServerProcess {
             if ready < 0, errno == EINTR { continue }
             guard ready > 0 else { throw Failure(description: "The server did not answer") }
             let chunk = output.fileHandleForReading.availableData
-            guard !chunk.isEmpty else { throw Failure(description: "The server closed its output") }
+            guard !chunk.isEmpty else { return nil }
             unread.append(chunk)
         }
     }

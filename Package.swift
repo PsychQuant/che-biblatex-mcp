@@ -8,7 +8,7 @@ let package = Package(
         .library(name: "CheBiblatexMCPCore", targets: ["CheBiblatexMCPCore"])
     ],
     dependencies: [
-        .package(url: "https://github.com/modelcontextprotocol/swift-sdk.git", from: "1.0.0"),
+        .package(url: "https://github.com/modelcontextprotocol/swift-sdk.git", .upToNextMinor(from: "1.0.0")),
         .package(url: "https://github.com/kiki830621/biblatex-apa-swift.git", from: "1.0.0")
     ],
     targets: [
