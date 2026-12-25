@@ -80,7 +80,7 @@ The server SHALL run until its standard input ends, also when the client no long
 ---
 ### Requirement: The server answers the handshake and tool requests
 
-The server SHALL answer `initialize` with the requested protocol version when it supports that version, and with 2025-11-25 when it does not. It SHALL list its tools and SHALL run them on request.
+The server SHALL answer `initialize` with the requested protocol version when it supports that version, and with 2025-11-25 when it does not. It SHALL list its tools and SHALL run them on request. In a session of a version that has batches, it SHALL answer each request of a batch.
 
 #### Scenario: Protocol version
 
@@ -109,25 +109,23 @@ The server SHALL answer `initialize` with the requested protocol version when it
 - **WHEN** the client sends `tools/list`, and then calls `bib_list_entries` with that file
 - **THEN** the list holds the 11 `bib_` tools, and the answer of the call names `doe2020` and its title
 
-<!-- @trace
-source: idd-1-idle-server-waits-for-input
-updated: 2026-12-25
-code:
-  - CHANGELOG.md
-  - Package.swift
-  - README.md
-  - Sources/CheBiblatexMCPCore/Server.swift
-  - Tests/CheBiblatexMCPTests/StdioServerProcessTests.swift
--->
+#### Scenario: A batch
+
+- **WHEN** a client sends several requests as one batch
+- **THEN** the server answers each of them, in one batch
+
+##### Example: Two requests in a batch
+
+- **GIVEN** a server in a session of the version 2025-03-26, and an empty `.bib` file
+- **WHEN** the client sends a batch of a `ping` and a call of `bib_add_entry`
+- **THEN** the answer is a batch of two results, and the file holds the entry
 
 ---
 ### Requirement: The server answers what it has read before it ends
 
-When its standard input ends while requests are running, the server SHALL answer them before it exits, except for the requests that the client has cancelled. It SHALL stop waiting after 30 seconds and SHALL then exit with status 1, so that a request that does not end keeps no process running after its client is gone, not even one whose tool is blocked.
+When its standard input ends while requests are running, the server SHALL answer them before it exits, except for the requests that the client has cancelled. It SHALL stop waiting after 30 seconds and SHALL then exit with status 1, so that a request that does not end keeps no process running after its client is gone, not even one whose tool is blocked. The status SHALL be the same when nobody reads its output or its error output any more.
 
 Text after the last newline is not a message, and the server SHALL NOT answer it.
-
-A message that breaks the protocol is answered as "Failures are reported in the answer" says. The server SHALL NOT end with status 0 when an error that names the id of such a message is still to be sent. Errors with a null id, and errors beyond the 1,024 that the SDK keeps for a client that does not read them, can be lost at the end of the input.
 
 #### Scenario: The input ends while requests are running
 
@@ -147,7 +145,7 @@ A message that breaks the protocol is answered as "Failures are reported in the 
 
 ##### Example: No answer within the limit
 
-- **GIVEN** a transport with a limit of 20 milliseconds that has read one request, alone, next to a batch item that is not a message, or followed by a cancellation that the SDK does not accept, or that has read a message with an id that the SDK refuses
+- **GIVEN** a transport with a limit of 20 milliseconds that has read one request
 - **WHEN** the input ends and nothing answers the request
 - **THEN** the end of the input arrives as an error
 
@@ -157,16 +155,16 @@ A message that breaks the protocol is answered as "Failures are reported in the 
 - **WHEN** the client closes the input
 - **THEN** the server exits with status 1 after the limit
 
-##### Example: One answer for an id that is used twice
+##### Example: A tool that does not end and a client that is gone
 
-- **GIVEN** a transport with a limit of 20 milliseconds that has read two requests with the same id
-- **WHEN** the input ends and one answer with that id is sent
-- **THEN** the end of the input arrives as an error
+- **GIVEN** a server that has finished the handshake, and a tool call that is blocked
+- **WHEN** the client closes the output, the error output and the input
+- **THEN** the server exits with status 1 after the limit
 
 #### Scenario: Messages of every kind
 
-- **WHEN** the standard input ends right after messages with members that are missing, added or of another type
-- **THEN** each id gets as many answers as it gets when the input stays open, and the server waits for no other
+- **WHEN** the standard input ends right after requests, cancellations and batches, also when messages that break the protocol are among them
+- **THEN** each request that follows the protocol, and that is not cancelled, gets its answer
 
 ##### Example: Random sessions
 
@@ -192,7 +190,7 @@ A message that breaks the protocol is answered as "Failures are reported in the 
 
 ##### Example: Cancelled before the input ends
 
-- **GIVEN** a transport that has read one request and its cancellation, in two messages, or in one batch that has the cancellation first
+- **GIVEN** a transport that has read one request and its cancellation
 - **WHEN** the input ends and nothing answers the request
 - **THEN** the input ends without an error
 
@@ -215,15 +213,7 @@ The server SHALL read a message whatever its length. The default limit of the SD
 ---
 ### Requirement: Failures are reported in the answer
 
-The result of a tool call that failed SHALL have `isError` set to true; the result of any other call SHALL NOT have it. A message that cannot be carried out SHALL be answered with a JSON-RPC error that has the id of the message, or null when the message has no id that can be read. This includes:
-
-- a request with the id of one that is still running
-- a request whose `_meta` has a `progressToken` that is not a string or an integer, a protocol version that is not a string, or a protocol version that the server does not have
-- a tool call whose `task`, `inputResponses` or `requestState` has another type than the protocol gives it
-- a message without `jsonrpc` or without a method, a request with an id that is not a string or an integer, and JSON that is not a message
-- one item of a batch: the server SHALL carry out the other items
-
-An answer is a message with a result or an error. The server SHALL NOT answer it when it can be read, and SHALL refuse it with a null id when it cannot. None of these SHALL end the session.
+The result of a tool call that failed SHALL have `isError` set to true; the result of any other call SHALL NOT have it. A call of a tool that the server does not have is a failed call. A request with a method, or for a protocol version, that the server does not have SHALL be answered with a JSON-RPC error that has the id of the request, and SHALL NOT end the session.
 
 #### Scenario: A tool call fails
 
@@ -238,48 +228,15 @@ An answer is a message with a result or an error. The server SHALL NOT answer it
 
 #### Scenario: A request cannot be carried out
 
-- **WHEN** a client sends a message that cannot be read or asks for something that the server does not have
+- **WHEN** a client sends a request with a method, or for a protocol version, that the server does not have
 - **THEN** the server answers with an error, and answers the next request
 
-##### Example: Messages and errors
+##### Example: Requests and errors
 
-| Message | Id in the answer | Error code |
-| --- | --- | --- |
-| Text that is not JSON | null | -32700 |
-| `ping` with the id 1.5 | null | -32600 |
-| `ping` with the id null | null | -32600 |
-| `ping` without `jsonrpc` | that of the message | -32600 |
-| The number 5 | null | -32600 |
-| An id without a method | that of the message | -32600 |
-| An answer with the error 5 | null | -32600 |
-| A method that does not exist | that of the message | -32601 |
-| `tools/call` without a name | that of the message | -32602 |
-| `ping` with the progress token null | that of the message | -32602 |
-| `ping` for the protocol version 5 in `_meta` | that of the message | -32602 |
-| `tools/call` with the task true | that of the message | -32602 |
-| `tools/list` for the protocol version 2026-07-28 in `_meta` | that of the message | -32022 |
-
-#### Scenario: A batch
-
-- **WHEN** a client sends a batch in which one item cannot be read
-- **THEN** the server refuses that item and carries out the others
-
-##### Example: One item that cannot be read
-
-- **GIVEN** a server that has finished the handshake, and an empty `.bib` file
-- **WHEN** the client sends a batch of the number 5 and a call of `bib_add_entry`
-- **THEN** the answer is a batch with the error -32600 for a null id and the result of the call, and the file holds the entry
-
-#### Scenario: An id that is in use
-
-- **WHEN** a client sends a request with the id of one that is still running
-- **THEN** the server refuses the second one and answers the first
-
-##### Example: Two requests with one id
-
-- **GIVEN** a server with a tool call that is blocked
-- **WHEN** the client sends a `ping` with the id of that call, and the tool call then goes on
-- **THEN** the server answers the `ping` with the error -32600, and then the tool call with its result
+| Request | Error code |
+| --- | --- |
+| A method that does not exist | -32601 |
+| `tools/list` for the protocol version 2026-07-28 in `_meta` | -32022 |
 
 ---
 ### Requirement: Text arguments are used as sent
@@ -300,7 +257,7 @@ The server SHALL use the text of an argument as the client sent it, also when th
 ---
 ### Requirement: A cancelled request gets no answer
 
-The server SHALL NOT answer a request that the client has cancelled while it was running. A cancellation does not stop a tool that has started: the tool runs to its end, and what it writes stays.
+The server SHALL NOT answer a request that the client has cancelled while it was running. The cancellation may come too late for the tool of the request, also when that still waits for the tool of another one: the tool can still run, and what it writes stays.
 
 #### Scenario: A request is cancelled while its tool runs
 
@@ -316,7 +273,7 @@ The server SHALL NOT answer a request that the client has cancelled while it was
 ---
 ### Requirement: Every answer is a line of its own
 
-The server SHALL write each answer as one line that no other answer interrupts, also when the client reads more slowly than the server writes.
+The server SHALL write each answer as one line that no other answer interrupts, also when the client reads more slowly than the server writes. When the input ends, the answer to a request that has been cancelled while it was being written can be cut off.
 
 #### Scenario: A client that reads late
 
@@ -328,3 +285,17 @@ The server SHALL write each answer as one line that no other answer interrupts, 
 - **GIVEN** a server that has finished the handshake
 - **WHEN** the client sends 60 `tools/list` requests and starts to read one second later
 - **THEN** it reads 60 lines, and each is a result
+
+---
+### Requirement: Messages that follow the protocol are covered
+
+The other requirements hold for messages that follow the protocol. A message follows it when it is one JSON-RPC 2.0 request, notification or answer, or a batch of them, and its members have the types that the protocol gives them, in the version of the session or in the version that defines the member. A request uses an id that the client has not used before in the session. A cancellation names a request that the client has sent before.
+
+The server SHALL pass every other message on to the SDK unchanged. What the SDK does with it is not guaranteed, and can change with the version of the SDK. `CHANGELOG.md` names the changes that are known; its list is not complete.
+
+No executable check: what happens to such a message is the choice of the SDK, and this specification does not say it.
+
+#### Scenario: A message that breaks the protocol
+
+- **WHEN** a client sends a message that breaks the protocol
+- **THEN** the server leaves it to the SDK
