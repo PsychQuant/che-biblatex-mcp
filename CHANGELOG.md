@@ -3,7 +3,7 @@
 ## [Unreleased]
 
 ### Fixed
-- An idle server no longer wakes up about 100 times per second: `swift-sdk` 1.0.0 waits for input instead of polling it every 10 ms. Measured over 60 seconds without a request, the CPU time per server went from 347 ms to under 0.1 ms.
+- An idle server no longer wakes up every 10 ms to look for input: `swift-sdk` 1.0.0 waits until there is some. Measured over 60 seconds without a request, the CPU time per server went from 347 ms to under 0.1 ms.
 
 ### Changed
 - Requires macOS 15 and, to build, Swift 6.2.3, as `swift-sdk` 1.0.0 does. The protocol versions that clients can use are the same as before.
