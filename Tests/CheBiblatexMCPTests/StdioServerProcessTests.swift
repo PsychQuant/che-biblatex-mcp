@@ -171,6 +171,53 @@ struct StdioServerProcessTests {
     }
 }
 
+/// Tests with a tool call that does not end before the test lets it: it opens a pipe that nothing writes to.
+struct BlockedToolTests {
+    private let folder: URL
+    private var pipe: String { folder.appending(path: "zotero.sqlite").path(percentEncoded: false) }
+    private var call: [String: Any] {
+        ["jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": ["name": "bib_diff_zotero", "arguments": [
+            "file_path": folder.appending(path: "empty.bib").path(percentEncoded: false), "zotero_db_path": pipe,
+        ]]]
+    }
+
+    init() throws {
+        folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        try Data().write(to: folder.appending(path: "empty.bib"))
+        try #require(mkfifo(pipe, 0o600) == 0)
+    }
+
+    /// Takes as long as the server waits, 30 seconds.
+    // spectra-scenario: stdio-server / A request that does not end / A tool that does not end
+    @Test func `The server gives up on a tool that does not end`() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let server = try ServerProcess()
+        try server.initialize()
+        try server.send(call)
+        #expect(try server.finish() == 1)
+    }
+
+    // spectra-scenario: stdio-server / An id that is in use / Two requests with one id
+    @Test func `An id is refused while its request is running`() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let server = try ServerProcess()
+        try server.initialize()
+        try server.send(call)
+        let refusal = try server.answer(toLine: #"{"jsonrpc":"2.0","id":9,"method":"ping"}"#)
+        #expect(refusal["id"] as? Int == 9)
+        #expect((refusal["error"] as? [String: Any])?["code"] as? Int == -32600)
+
+        let writer = open(pipe, O_RDWR)
+        try #require(writer >= 0)
+        defer { close(writer) }
+        let answer = try server.nextAnswer()
+        #expect(answer["id"] as? Int == 9)
+        #expect(answer["result"] != nil)
+        #expect(try server.finish() == 0)
+    }
+}
+
 /// One server process and the client side of its connection.
 private final class ServerProcess {
     private struct Failure: Error, CustomStringConvertible {
@@ -275,7 +322,7 @@ private final class ServerProcess {
         try input.fileHandleForWriting.write(contentsOf: JSONSerialization.data(withJSONObject: message) + Data("\n".utf8))
     }
 
-    private func nextAnswer() throws -> [String: Any] {
+    func nextAnswer() throws -> [String: Any] {
         let line = try #require(try readLine(), "The server closed its output")
         return try #require(try JSONSerialization.jsonObject(with: line) as? [String: Any])
     }

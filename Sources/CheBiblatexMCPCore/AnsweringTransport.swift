@@ -11,7 +11,8 @@ import MCP
 actor AnsweringTransport: TransportWrapper {
     nonisolated let wrapped: any Transport
     private let limit: Duration
-    private var unanswered: Set<ID> = []
+    /// How many answers each id still gets. A client that uses an id twice gets two: the result, and an error.
+    private var unanswered: [ID: Int] = [:]
     private var allAnswered: CheckedContinuation<Void, Never>?
     private var messages: AsyncThrowingStream<Data, Swift.Error>?
 
@@ -51,25 +52,20 @@ actor AnsweringTransport: TransportWrapper {
     }
 
     private func noteReceived(_ data: Data) {
-        for message in Envelope.messages(in: data) {
-            if message.method == "notifications/cancelled" {
-                // A cancelled request gets no answer.
-                if let id = message.params?.requestId { settle(id) }
-            } else if message.method != nil, let id = message.id {
-                unanswered.insert(id)
-            }
-        }
+        let messages = Envelope.messages(in: data)
+        for id in messages.compactMap(\.openedID) { unanswered[id, default: 0] += 1 }
+        // A cancelled request gets no answer, also when the cancellation comes before it in a batch.
+        messages.compactMap(\.cancelledID).forEach(settle)
     }
 
     private func noteSent(_ data: Data) {
         guard !unanswered.isEmpty else { return }
-        for message in Envelope.messages(in: data) where message.method == nil {
-            if let id = message.id { settle(id) }
-        }
+        Envelope.messages(in: data).compactMap(\.answeredID).forEach(settle)
     }
 
     private func settle(_ id: ID) {
-        unanswered.remove(id)
+        guard let count = unanswered[id] else { return }
+        unanswered[id] = count > 1 ? count - 1 : nil
         if unanswered.isEmpty { resumeWaiting() }
     }
 
@@ -87,36 +83,51 @@ actor AnsweringTransport: TransportWrapper {
         await withCheckedContinuation { allAnswered = $0 }
         timeout.cancel()
         if !unanswered.isEmpty {
-            throw MCPError.internalError("Input ended, and \(unanswered.count) requests had no answer after \(limit)")
+            let count = unanswered.values.reduce(0, +)
+            throw MCPError.internalError("Input ended, and \(count) requests had no answer after \(limit)")
         }
     }
 }
 
-/// The parts of a JSON-RPC message that tell which request it opens, answers or cancels.
+/// Which request a JSON-RPC message opens, answers or cancels, read as `Server` reads it.
 private struct Envelope: Decodable {
-    struct Parameters: Decodable {
-        let requestId: ID?
-    }
-
-    let id: ID?
-    let method: String?
-    let params: Parameters?
+    /// A request that gets an answer, if only an error.
+    let openedID: ID?
+    let answeredID: ID?
+    let cancelledID: ID?
 
     private enum CodingKeys: CodingKey {
-        case id, method, params
+        case jsonrpc, id, method, params, result, error
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        id = try? container.decode(ID.self, forKey: .id)
-        method = try? container.decode(String.self, forKey: .method)
-        params = method == "notifications/cancelled" ? try? container.decode(Parameters.self, forKey: .params) : nil
+        let id = try? container.decode(ID.self, forKey: .id)
+        let method = try? container.decode(String.self, forKey: .method)
+        // `Server` ignores the method of an answer.
+        let isAnswer = container.contains(.result) || container.contains(.error)
+        openedID = method != nil && !isAnswer ? id : nil
+        answeredID = isAnswer ? id : nil
+        // `Server` cancels nothing when the notification has an id, lacks the version or cannot be read.
+        let isCancellation = method == CancelledNotification.name && !isAnswer && !container.contains(.id)
+            && (try? container.decode(String.self, forKey: .jsonrpc)) == "2.0"
+        cancelledID = isCancellation
+            ? (try? container.decode(CancelledNotification.Parameters.self, forKey: .params))?.requestID : nil
     }
 
-    /// The messages in `data`, which holds one message or a batch. A message that cannot be read opens no request.
+    /// The messages in `data`, which holds one message or a batch, without those that cannot be read.
     static func messages(in data: Data) -> [Envelope] {
         let decoder = JSONDecoder()
         if let message = try? decoder.decode(Envelope.self, from: data) { return [message] }
-        return (try? decoder.decode([Envelope].self, from: data)) ?? []
+        return ((try? decoder.decode([BatchItem].self, from: data)) ?? []).compactMap(\.message)
+    }
+
+    /// Decodes whatever the item is, so that one that is not a message does not hide the others.
+    private struct BatchItem: Decodable {
+        let message: Envelope?
+
+        init(from decoder: Decoder) throws {
+            message = try? Envelope(from: decoder)
+        }
     }
 }

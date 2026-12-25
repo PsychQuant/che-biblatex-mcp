@@ -21,7 +21,9 @@ public actor CheBiblatexMCPServer {
         await registerHandlers()
     }
 
-    public func run() async throws {
+    /// Runs until the input ends. Not on this actor, which a tool occupies while it runs: a tool that does not end
+    /// would otherwise keep this from returning when the transport stops waiting for it.
+    public nonisolated func run() async throws {
         try await server.start(transport: transport)
         try await server.waitUntilFinished()
     }

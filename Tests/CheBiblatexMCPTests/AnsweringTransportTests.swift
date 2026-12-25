@@ -1,5 +1,5 @@
 // AnsweringTransportTests.swift
-// How long the end of input is held back when a request gets no answer.
+// Which messages hold the end of the input back, and for how long.
 
 import Foundation
 import MCP
@@ -7,41 +7,67 @@ import Testing
 @testable import CheBiblatexMCPCore
 
 struct AnsweringTransportTests {
-    private static let request = Data(#"{"jsonrpc":"2.0","id":7,"method":"tools/list"}"#.utf8)
-    private static let cancellation = Data(
-        #"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7}}"#.utf8)
+    private static let request = #"{"jsonrpc":"2.0","id":7,"method":"tools/list"}"#
+    private static let cancellation = #"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7}}"#
 
     // spectra-scenario: stdio-server / A request that does not end / No answer within the limit
-    @Test func `A request without an answer is given up after the limit`() async throws {
-        let transport = AnsweringTransport(FinishedInput([Self.request]), limit: .milliseconds(20))
-        await #expect(throws: MCPError.self) { try await received(by: transport) }
+    @Test(arguments: [
+        [request],
+        // Not cancelled: `Server` does not accept these cancellations.
+        [request, #"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7,"reason":5}}"#],
+        [request, #"{"method":"notifications/cancelled","params":{"requestId":7}}"#],
+        [request, #"{"jsonrpc":"2.0","id":8,"method":"notifications/cancelled","params":{"requestId":7}}"#],
+        // The number is not a message, and the request is one.
+        ["[5,\(request)]"],
+    ])
+    func `The end of the input becomes an error when a request has no answer`(messages: [String]) async throws {
+        await #expect(throws: MCPError.self) { try await receive(messages) }
     }
 
     // spectra-scenario: stdio-server / A cancelled request / Cancelled before the input ends
-    @Test func `A cancelled request does not hold the end of input back`() async throws {
-        // Waiting for an answer would make this test fail after the limit, and not pass late.
-        let transport = AnsweringTransport(FinishedInput([Self.request, Self.cancellation]), limit: .milliseconds(20))
-        #expect(try await received(by: transport) == [Self.request, Self.cancellation])
+    @Test(arguments: [
+        [request, cancellation],
+        ["[\(cancellation),\(request)]"],
+        // Answers, which get no answer themselves.
+        [#"{"jsonrpc":"2.0","id":7,"method":"ping","result":{}}"#],
+        [#"{"jsonrpc":"2.0","id":7,"error":{"code":0,"message":""}}"#],
+    ])
+    func `Nothing holds the end of the input back when no request is open`(messages: [String]) async throws {
+        #expect(try await receive(messages) == messages)
     }
 
-    private func received(by transport: AnsweringTransport) async throws -> [Data] {
-        var messages: [Data] = []
-        for try await message in await transport.receive() { messages.append(message) }
-        return messages
+    // spectra-scenario: stdio-server / A request that does not end / One answer for an id that is used twice
+    @Test func `One answer does not stand for two requests with the same id`() async throws {
+        let transport = AnsweringTransport(FinishedInput([Self.request, Self.request]), limit: .milliseconds(20))
+        var messages = await transport.receive().makeAsyncIterator()
+        _ = try await messages.next()
+        _ = try await messages.next()
+        try await transport.send(Data(#"{"jsonrpc":"2.0","id":7,"error":{"code":-32600,"message":""}}"#.utf8))
+        await #expect(throws: MCPError.self) { try await messages.next() }
+    }
+
+    /// Everything that comes through before the end of the input. Nothing answers the messages.
+    private func receive(_ messages: [String]) async throws -> [String] {
+        let transport = AnsweringTransport(FinishedInput(messages), limit: .milliseconds(20))
+        var received: [String] = []
+        for try await message in await transport.receive() { received.append(String(decoding: message, as: UTF8.self)) }
+        return received
     }
 }
 
-/// An input that holds the given messages and then ends. Nothing answers them.
+/// An input that holds the given messages and then ends, and an output that nobody reads.
 private actor FinishedInput: TransportWrapper {
     nonisolated let wrapped: any Transport = InMemoryTransport.makePair().server
     private let messages: AsyncThrowingStream<Data, Swift.Error>
 
-    init(_ messages: [Data]) {
+    init(_ messages: [String]) {
         self.messages = AsyncThrowingStream { continuation in
-            for message in messages { continuation.yield(message) }
+            for message in messages { continuation.yield(Data(message.utf8)) }
             continuation.finish()
         }
     }
 
     func receive() async -> AsyncThrowingStream<Data, Swift.Error> { messages }
+
+    func send(_ data: Data, options: TransportSendOptions) async throws {}
 }

@@ -3,13 +3,13 @@
 ## [Unreleased]
 
 ### Fixed
-- An idle server no longer wakes up every 10 ms to look for input: `swift-sdk` 1.0.0 waits until there is some. Measured over 60 seconds without a request, the CPU time per server went from 347 ms to under 0.1 ms.
+- An idle server no longer wakes up every 10 ms to look for input: `swift-sdk` 1.0.0 waits until there is some. Measured over 60 seconds without a request, the mean CPU time per server went from 375 ms to 0.09 ms.
 - Requests that arrive together with the end of the input are answered before the server exits. It waits for at most 30 seconds, and then exits with status 1.
 - A text argument of the form `data:…,…` is used as sent. It was dropped without a message: `bib_add_entry` with such a title wrote an entry without a title.
 
 ### Changed
 - Requires macOS 15 and, to build, Swift 6.2.3, as `swift-sdk` 1.0.0 does. The protocol versions that clients can use are the same as before. 0.4.0 is the last version for macOS 14.
-- Answers follow the protocol more closely: `isError` is left out when a tool call has not failed; `tools/call` with parameters that cannot be read gets the error -32602 (was -32603); a message without `jsonrpc`, or with an id that is null or a fraction, gets -32600; a message that cannot be read is answered with a null id (was a random one); a request that names the protocol version 2026-07-28 gets -32022.
+- Answers follow the protocol more closely: `isError` is left out when a tool call has not failed; a request with parameters that cannot be read gets the error -32602 (was -32603); a request with the id of one that is still running gets -32600 (both were answered); a message without `jsonrpc`, or with an id that is null or a fraction, gets -32600; a message that cannot be read is answered with a null id (was a random one); a request that names the protocol version 2026-07-28 gets -32022.
 - The server exits with status 1 when it cannot read its input (was 0). When a client closes only the output, the server runs on until its input ends; it used to end with SIGPIPE at the next answer.
 
 ## [0.4.0] - 2026-03-06
