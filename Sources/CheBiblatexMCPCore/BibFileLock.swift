@@ -36,7 +36,7 @@ struct BibFileLock {
             }
             guard ContinuousClock.now < deadline else {
                 throw Failure(errorDescription: "Nothing was written: "
-                    + "another program is changing \(path), and has kept it locked. Try again.")
+                    + "another program has kept \(path) locked. Try again.")
             }
             usleep(5_000)
         }

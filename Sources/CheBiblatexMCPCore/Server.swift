@@ -8,7 +8,7 @@ import MCP
 public actor CheBiblatexMCPServer {
     private let server: Server
     private let transport: AnsweringTransport
-    private let fileLock: BibFileLock
+    let fileLock: BibFileLock
 
     public init() async throws {
         try await self.init(fileWait: .seconds(10))

@@ -81,13 +81,31 @@ struct BibFileChangeTests {
             let program = try OtherProgram(locking: bibFile)
             async let replacement: Void = program.replaceAndRelease(bibFile, with: Self.old + Self.other, after: 1)
             let result = try await server.handleToolCall(writer.call(bibFile))
-            let waited = program.isReleasing
+            let waited = program.isReplacing
             try await replacement
             #expect(waited)
             #expect(result.isError != true, "\(result.content)")
             let text = try String(contentsOfFile: bibFile, encoding: .utf8)
             #expect(text.contains("@article{other,") || text.contains("@ARTICLE{other,"), "\(text)")
             #expect(writer.changed(text), "\(text)")
+        }
+    }
+
+    // spectra-scenario: bib-file-changes / The file is reached through a linked folder / The direct path is locked
+    @Test func `A path through a linked folder has the same lock`() async throws {
+        try await withBibFile(Self.old) { bibFile in
+            let link = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            let folder = URL(filePath: bibFile).deletingLastPathComponent()
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: folder)
+            defer { unlink(link.path(percentEncoded: false)) }
+            let throughLink = link.appending(path: URL(filePath: bibFile).lastPathComponent).path(percentEncoded: false)
+
+            let server = try await CheBiblatexMCPServer(fileWait: .milliseconds(50))
+            let lock = try OtherProgram(locking: bibFile)
+            #expect(try await server.handleToolCall(Writer.all[0].call(throughLink)).isError == true)
+            lock.release()
+            #expect(try await server.handleToolCall(Writer.all[0].call(throughLink)).isError != true)
+            #expect(Writer.all[0].changed(try String(contentsOfFile: bibFile, encoding: .utf8)))
         }
     }
 
@@ -138,6 +156,27 @@ struct BibFileChangeTests {
         }
     }
 
+    @Test func `A server waits for at most 10 seconds`() async throws {
+        #expect(try await CheBiblatexMCPServer().fileLock.limit == .seconds(10))
+    }
+
+    // spectra-scenario: bib-file-changes / Several calls wait / Two calls for two locked files
+    @Test func `Calls that wait do so one after another`() async throws {
+        try await withBibFile(Self.old) { first in
+            try await withBibFile(Self.old) { second in
+                let locks = try [OtherProgram(locking: first), OtherProgram(locking: second)]
+                defer { locks.forEach { $0.release() } }
+                let server = try await CheBiblatexMCPServer(fileWait: .milliseconds(500))
+                let start = ContinuousClock.now
+                async let one = server.handleToolCall(Writer.all[0].call(first))
+                async let other = server.handleToolCall(Writer.all[0].call(second))
+                let failed = try await [one.isError, other.isError]
+                #expect(ContinuousClock.now - start >= .seconds(1))
+                #expect(failed == [true, true])
+            }
+        }
+    }
+
     @Test(arguments: Writer.all)
     func `Every tool that writes gives up without a change`(writer: Writer) async throws {
         try await withBibFile(Self.old) { bibFile in
@@ -166,16 +205,39 @@ struct BibFileChangeTests {
 
     /// The server does not wait for a lock at all, so a tool that asks for one gets an error.
     // spectra-scenario: bib-file-changes / A tool reads a locked file / The tools that read
-    @Test(arguments: ["bib_list_entries", "bib_get_entry", "bib_search", "bib_validate", "bib_fix_entry", "bib_normalize"])
-    func `Tools that only read do not wait`(tool: String) async throws {
+    @Test(arguments: [
+        "bib_list_entries", "bib_get_entry", "bib_search", "bib_validate", "bib_diff_zotero", "bib_import",
+        "bib_fix_entry", "bib_normalize",
+    ])
+    func `Calls that only read do not wait`(tool: String) async throws {
         try await withBibFile(Self.old) { bibFile in
+            let server = try await CheBiblatexMCPServer(fileWait: .zero)
+            var arguments: [String: Value] = [
+                "file_path": .string(bibFile), "key": "old", "query": "made-up",
+                "text": "Doe, J. (2020). A made-up title. Journal of Examples, 1(2), 3–4.",
+                // Does not exist, so that no real database is read. The error for that comes after the .bib file is read.
+                "zotero_db_path": .string(bibFile + ".sqlite"),
+            ]
+            if tool == "bib_import" { arguments["file_path"] = nil }
+            let unlocked = try await server.handleToolCall(.init(name: tool, arguments: arguments))
             let lock = try OtherProgram(locking: bibFile)
             defer { lock.release() }
-            let server = try await CheBiblatexMCPServer(fileWait: .zero)
-            let result = try await server.handleToolCall(.init(name: tool, arguments: [
-                "file_path": .string(bibFile), "key": "old", "query": "made-up",
-            ]))
-            #expect(result.isError != true, "\(result.content)")
+            let locked = try await server.handleToolCall(.init(name: tool, arguments: arguments))
+            #expect(locked.content == unlocked.content)
+            #expect(locked.isError == unlocked.isError)
+            #expect((locked.isError == true) == (tool == "bib_diff_zotero"), "\(locked.content)")
+        }
+    }
+
+    // spectra-scenario: bib-file-changes / There is nothing to change / A key that is already there
+    @Test func `An addition of a key that is there waits as well`() async throws {
+        try await withBibFile(Self.old) { bibFile in
+            let server = try await CheBiblatexMCPServer(fileWait: .milliseconds(50))
+            let call = CallTool.Parameters(name: "bib_add_entry", arguments: ["file_path": .string(bibFile), "key": "old"])
+            let lock = try OtherProgram(locking: bibFile)
+            #expect(try await server.handleToolCall(call).isError == true)
+            lock.release()
+            #expect(try await server.handleToolCall(call).isError == false)
         }
     }
 
@@ -211,9 +273,10 @@ struct BibFileChangeTests {
 /// A program that has locked a file. A lock belongs to an open file, so one in this process keeps out others here too.
 private final class OtherProgram: Sendable {
     private let file: Int32
-    private let releasing = Atomic(false)
-    /// Whether this is about to release the lock, or has done so.
-    var isReleasing: Bool { releasing.load(ordering: .sequentiallyConsistent) }
+    private let replacing = Atomic(false)
+    /// Whether this is about to replace the file, or has done so. The lock does not cover the new file, so from then on
+    /// others can lock it.
+    var isReplacing: Bool { replacing.load(ordering: .sequentiallyConsistent) }
 
     init(locking path: String) throws {
         file = open(path, O_RDONLY | O_CLOEXEC)
@@ -221,16 +284,14 @@ private final class OtherProgram: Sendable {
         try #require(flock(file, LOCK_EX | LOCK_NB) == 0)
     }
 
-    func release() {
-        releasing.store(true, ordering: .sequentiallyConsistent)
-        close(file)
-    }
+    func release() { close(file) }
 
     /// On a thread of its own, so that a tool that waits cannot keep this from running.
     func replaceAndRelease(_ path: String, with text: String, after delay: TimeInterval) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
             Thread.detachNewThread {
                 Thread.sleep(forTimeInterval: delay)
+                self.replacing.store(true, ordering: .sequentiallyConsistent)
                 let result = Result { try text.write(toFile: path, atomically: true, encoding: .utf8) }
                 self.release()
                 continuation.resume(with: result)

@@ -11,9 +11,10 @@
 - Two servers that change the same `.bib` file at the same time no longer lose a change. The tools that write now lock the file (`flock`) from before they read it until they have written it. Without the lock, when two servers each added an entry at about the same time, one of the two was missing in 453 of 932 trials, although both were reported as added. With the lock, none was missing in 932 trials.
 
 ### Changed
-- A tool that writes waits while another program keeps the file locked. After 10 seconds it answers with an error and has not written anything. The server does not answer other tool calls in the meantime. Tools that read do not wait.
+- A tool that writes waits while another program keeps the file locked. After 10 seconds it answers with an error and has not written anything. The server does not answer other tool calls in the meantime, and several calls that have to wait do so one after another. Tools that read do not wait.
 - A tool that writes answers with an error when the file cannot be locked, as on a volume without `flock`.
 - The lock only works between programs that take it. An editor, a program that syncs files, or an earlier version of this server can still overwrite a change.
+- The lock does not help when a session opens the file through a symbolic or hard link to it: as before, a write puts a new file in the place of the link, and the two sessions then work on different files. A path through a linked folder is fine.
 - Requires macOS 15 and, to build, Swift 6.2.3, as `swift-sdk` 1.0.0 does. The protocol versions that clients can use are the same as before. 0.4.0 is the last version for macOS 14.
 - `isError` is left out when a tool call has not failed.
 - A request that the client cancels gets no answer; it used to get one. As before, its tool can still run, also when the call was waiting for another one, and what the tool writes stays. When the input ends, the server does not wait for such a tool and can cut it off.
