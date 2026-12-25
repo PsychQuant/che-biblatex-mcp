@@ -7,11 +7,14 @@
 - Requests that arrive together with the end of the input are answered before the server exits. It stops waiting after 30 seconds, and then exits with status 1.
 - Answers no longer run into each other when the client reads more slowly than the server writes.
 - A text argument of the form `data:…,…` is used as sent. It was dropped without a message: `bib_add_entry` with such a title wrote an entry without a title.
+- `initialize` is accepted when `capabilities.experimental` holds an object. It was refused with -32603.
 
 ### Changed
 - Requires macOS 15 and, to build, Swift 6.2.3, as `swift-sdk` 1.0.0 does. The protocol versions that clients can use are the same as before. 0.4.0 is the last version for macOS 14.
 - `isError` is left out when a tool call has not failed.
-- A request that the client cancels gets no answer; it used to get one. As before, its tool can still run, also when the call was waiting for another one, and what the tool writes stays.
+- A request that the client cancels gets no answer; it used to get one. As before, its tool can still run, also when the call was waiting for another one, and what the tool writes stays. When the input ends, the server does not wait for such a tool and can cut it off.
+- The requests of a batch are carried out at the same time, and messages after a batch do not wait for it. They were carried out in order. An update in the same batch as the `bib_add_entry` of its entry can now fail with "Entry not found". Only the protocol version 2025-03-26 has batches.
+- No order is guaranteed for requests that have no answer yet, in a batch or not: wait for the answer to a request before you send one that depends on it. For separate requests this is not new. When an update was sent right after the `bib_add_entry` of its entry, without waiting for the answer, it failed in 61 of 900 cases with 0.4.0 and in 75 of 900 now, measured on a very busy Mac. No entry was lost in 1,200 cases of up to 8 additions at once, with either version.
 - A request that names a protocol version in `_meta` that the server does not have, 2026-07-28 included, gets -32022. The name was ignored, and the request was answered.
 - The server exits with status 1 when it cannot read its input (was 0). When a client closes only the output, the server runs on until its input ends; it used to end with SIGPIPE at the next answer.
 - What happens to a message that breaks the protocol is left to `swift-sdk`, is not guaranteed, and can change with its version. These changes from 0.4.0 are known; the list is not complete:

@@ -219,6 +219,23 @@ struct StdioServerProcessTests {
         ]]]
     }
 
+    /// The order that a client can rely on: the update is sent when the batch has its answer.
+    // spectra-scenario: stdio-server / Requests that depend on each other / An update after the answer
+    @Test func `A request sent after an answer sees what the answered one wrote`() throws {
+        try withEmptyBibFile { bibFile in
+            let server = try ServerProcess()
+            try server.initialize(protocolVersion: "2025-03-26")
+            _ = try server.answers(toBatch: [Self.addition(id: 9, to: bibFile)])
+            let answer = try server.request("tools/call", params: ["name": "bib_update_entry", "arguments": [
+                "file_path": bibFile.path(percentEncoded: false), "key": "doe2020",
+                "fields": ["title": "Another title"],
+            ]])
+            #expect((answer["result"] as? [String: Any])?["isError"] == nil, "\(answer)")
+            #expect(try String(contentsOf: bibFile, encoding: .utf8).contains("Another title"))
+            #expect(try server.finish() == 0)
+        }
+    }
+
     // spectra-scenario: stdio-server / Text that looks like a data URL / The title of a new entry
     @Test func `A title that looks like a data URL is written as sent`() throws {
         let bibFile = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).bib")
@@ -321,15 +338,17 @@ struct BlockedToolTests {
         #expect(try server.finish() == 0)
     }
 
-    // spectra-scenario: stdio-server / A request is cancelled while its tool runs / The next call is answered first
-    @Test func `A cancelled request gets no answer`() throws {
+    /// The cancellation comes right after the call, so the tool has most likely not started. `CancellationTests` has the
+    /// case of a tool that runs.
+    // spectra-scenario: stdio-server / A request is cancelled before its tool runs / The next call is answered first
+    @Test func `A call that is cancelled at once gets no answer`() throws {
         defer { try? FileManager.default.removeItem(at: folder) }
         let server = try ServerProcess()
         try server.initialize()
         try server.send(call)
         try server.send(["jsonrpc": "2.0", "method": "notifications/cancelled", "params": ["requestId": 9]])
-        // Answered, so the cancellation before it has been carried out. The tool cannot end before the pipe has a
-        // writer, so it has no answer before that.
+        // Answered, so the cancellation before it has been carried out. If the tool runs, it cannot end before the pipe
+        // has a writer, so it has no answer before that.
         #expect(try server.request("ping")["result"] != nil)
         let writer = open(pipe, O_RDWR)
         try #require(writer >= 0)

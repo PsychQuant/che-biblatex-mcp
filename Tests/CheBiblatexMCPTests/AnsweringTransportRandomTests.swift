@@ -64,13 +64,13 @@ struct AnsweringTransportRandomTests {
     }
 }
 
-private enum Held: MCP.Method {
+enum Held: MCP.Method {
     static let name = "held"
     typealias Parameters = Value
 }
 
 /// The client's side of a connection, without a process.
-private actor ScriptedClient: TransportWrapper {
+actor ScriptedClient: TransportWrapper {
     nonisolated let wrapped: any Transport = InMemoryTransport.makePair().server
     private let input: AsyncThrowingStream<Data, Swift.Error>
     private let writer: AsyncThrowingStream<Data, Swift.Error>.Continuation

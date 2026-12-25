@@ -48,6 +48,22 @@ struct AnsweringTransportTests {
         #expect(try await receive(messages) == messages)
     }
 
+    /// `Server` decides what happens to these, so it has to get them as they came.
+    // spectra-scenario: stdio-server / A message that breaks the protocol / Passed on as it came
+    @Test func `Messages that break the protocol are passed on unchanged`() async throws {
+        let messages = [
+            "not JSON", " 5 ", "[]", "[5, null]", #"{"id":7,"method":"ping"}"#,
+            #"{ "jsonrpc": "2.0", "id": 1.50, "method": "ping" }"#,
+            #"{"jsonrpc":"2.0","id":7,"method":"ping","method":"tools/list","other":"\u00e9"}"#,
+            #"{"jsonrpc":"2.0","id":7,"method":"ping","result":null}"#,
+        ]
+        let transport = AnsweringTransport(FinishedInput(messages), limit: .milliseconds(20))
+        var received = await transport.receive().makeAsyncIterator()
+        for message in messages {
+            #expect(try await received.next() == Data(message.utf8))
+        }
+    }
+
     /// A client must not use an id twice, but when it does, both requests get an answer.
     @Test func `One answer does not stand for two requests with the same id`() async throws {
         let transport = AnsweringTransport(FinishedInput([Self.request, Self.request]), limit: .milliseconds(20))
