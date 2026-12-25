@@ -13,7 +13,8 @@ public actor CheBiblatexMCPServer {
         server = Server(
             name: "che-biblatex-mcp",
             version: "0.4.0",
-            capabilities: .init(tools: .init())
+            capabilities: .init(tools: .init()),
+            configuration: .handshake
         )
         transport = StdioTransport()
         await registerHandlers()
@@ -21,7 +22,7 @@ public actor CheBiblatexMCPServer {
 
     public func run() async throws {
         try await server.start(transport: transport)
-        await server.waitUntilCompleted()
+        try await server.waitUntilFinished()
     }
 
     // MARK: - Tool Definitions
@@ -250,11 +251,11 @@ public actor CheBiblatexMCPServer {
     // MARK: - Handler Registration
 
     private func registerHandlers() async {
-        await server.withMethodHandler(ListTools.self) { _ in
+        await server.setHandler(for: ListTools.self) { _, _ in
             ListTools.Result(tools: CheBiblatexMCPServer.tools)
         }
 
-        await server.withMethodHandler(CallTool.self) { params in
+        await server.setHandler(for: CallTool.self) { params, _ in
             try await self.handleToolCall(params)
         }
     }
