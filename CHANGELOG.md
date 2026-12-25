@@ -1,5 +1,30 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+- An idle server no longer wakes up every 10 ms to look for input: `swift-sdk` 1.0.0 waits until there is some. Measured over 60 seconds without a request, the mean CPU time per server went from 375 ms to 0.09 ms.
+- Requests that arrive together with the end of the input are answered before the server exits. It stops waiting after 30 seconds, and then exits with status 1.
+- Answers no longer run into each other when the client reads more slowly than the server writes.
+- A text argument of the form `data:…,…` is used as sent. It was dropped without a message: `bib_add_entry` with such a title wrote an entry without a title.
+- `initialize` is accepted when `capabilities.experimental` holds an object. It was refused with -32603.
+
+### Changed
+- Requires macOS 15 and, to build, Swift 6.2.3, as `swift-sdk` 1.0.0 does. The protocol versions that clients can use are the same as before. 0.4.0 is the last version for macOS 14.
+- `isError` is left out when a tool call has not failed.
+- A request that the client cancels gets no answer; it used to get one. As before, its tool can still run, also when the call was waiting for another one, and what the tool writes stays. When the input ends, the server does not wait for such a tool and can cut it off.
+- The requests of a batch are carried out at the same time, and messages after a batch do not wait for it. They were carried out in order. An update in the same batch as the `bib_add_entry` of its entry can now fail with "Entry not found". Only the protocol version 2025-03-26 has batches.
+- No order is guaranteed for requests that have no answer yet, in a batch or not: wait for the answer to a request before you send one that depends on it. For separate requests this is not new. When an update was sent right after the `bib_add_entry` of its entry, without waiting for the answer, it failed in 61 of 900 cases with 0.4.0 and in 75 of 900 now, measured on a very busy Mac. No entry was lost in 1,200 cases of up to 8 additions at once, with either version.
+- A request that names a protocol version in `_meta` that the server does not have, 2026-07-28 included, gets -32022. The name was ignored, and the request was answered.
+- The server exits with status 1 when it cannot read its input (was 0). When a client closes only the output, the server runs on until its input ends; it used to end with SIGPIPE at the next answer.
+- What happens to a message that breaks the protocol is left to `swift-sdk`, is not guaranteed, and can change with its version. These changes from 0.4.0 are known; the list is not complete:
+  - A request with the id of one that is still running gets -32600; both were answered.
+  - A request is refused with -32602 when `progressToken` in its `_meta` is not a string or an integer, when the protocol version in its `_meta` is not a string or is empty, or when `task`, `inputResponses` or `requestState` of a tool call has the wrong type. These were ignored, and the request was answered. Other parameters that cannot be read give -32602 (was -32603).
+  - A message that is JSON but breaks the protocol gives -32600: without `jsonrpc` or `method` (was -32700), or with an id that is null (was answered), or a fraction or of another type (was ignored).
+  - An error for a message without an id that can be read has a null id (was a random one). So has the error for a message with a `result` or an `error`, but no method, that cannot be read (had the id of the message).
+  - In a batch with an item that cannot be read, that item gets -32600 and the others are carried out. The whole batch was refused. An item with a `result` or an `error` that can be read, but no method, gets no answer; it made the whole batch fail.
+  - A request in a batch that also has an `error` that cannot be read, null included, gets -32600, and one that also has an `error` that can be read, or a `result`, null included, gets no answer. Neither is carried out; both were.
+
 ## [0.4.0] - 2026-03-06
 
 ### Changed

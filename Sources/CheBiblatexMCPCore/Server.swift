@@ -7,21 +7,25 @@ import MCP
 
 public actor CheBiblatexMCPServer {
     private let server: Server
-    private let transport: StdioTransport
+    private let transport: AnsweringTransport
 
     public init() async throws {
         server = Server(
             name: "che-biblatex-mcp",
             version: "0.4.0",
-            capabilities: .init(tools: .init())
+            capabilities: .init(tools: .init()),
+            configuration: .handshake
         )
-        transport = StdioTransport()
+        // No limit on the length of a message, as before swift-sdk 1.0.0: a longer one would end the server.
+        transport = AnsweringTransport(StdioTransport(maximumMessageLength: .max))
         await registerHandlers()
     }
 
-    public func run() async throws {
+    /// Runs until the input ends. Not on this actor, which a tool occupies while it runs: a tool that does not end
+    /// would otherwise keep this from returning when the transport stops waiting for it.
+    public nonisolated func run() async throws {
         try await server.start(transport: transport)
-        await server.waitUntilCompleted()
+        try await server.waitUntilFinished()
     }
 
     // MARK: - Tool Definitions
@@ -250,11 +254,11 @@ public actor CheBiblatexMCPServer {
     // MARK: - Handler Registration
 
     private func registerHandlers() async {
-        await server.withMethodHandler(ListTools.self) { _ in
+        await server.setHandler(for: ListTools.self) { _, _ in
             ListTools.Result(tools: CheBiblatexMCPServer.tools)
         }
 
-        await server.withMethodHandler(CallTool.self) { params in
+        await server.setHandler(for: CallTool.self) { params, _ in
             try await self.handleToolCall(params)
         }
     }

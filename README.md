@@ -49,10 +49,10 @@ cp .build/release/CheBiblatexMCP ~/bin/
 
 ## Technical Details
 
-- **Language**: Swift 5.9+
-- **Platform**: macOS 14+
-- **MCP SDK**: swift-sdk 0.11.x
-- **Current Version**: v0.3.1
+- **Language**: Swift 6.2.3+
+- **Platform**: macOS 15+
+- **MCP SDK**: swift-sdk 1.0.x
+- **Current Version**: v0.4.0, the last one that runs on macOS 14
 
 ## Version History
 

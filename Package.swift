@@ -3,12 +3,12 @@ import PackageDescription
 
 let package = Package(
     name: "CheBiblatexMCP",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS("15.0")],
     products: [
         .library(name: "CheBiblatexMCPCore", targets: ["CheBiblatexMCPCore"])
     ],
     dependencies: [
-        .package(url: "https://github.com/modelcontextprotocol/swift-sdk.git", .upToNextMinor(from: "0.11.0")),
+        .package(url: "https://github.com/modelcontextprotocol/swift-sdk.git", .upToNextMinor(from: "1.0.0")),
         .package(url: "https://github.com/kiki830621/biblatex-apa-swift.git", from: "1.0.0")
     ],
     targets: [
@@ -27,7 +27,8 @@ let package = Package(
         ),
         .testTarget(
             name: "CheBiblatexMCPTests",
-            dependencies: ["CheBiblatexMCPCore"],
+            // The tests start the built server, so they need the executable as well.
+            dependencies: ["CheBiblatexMCPCore", "CheBiblatexMCP"],
             path: "Tests/CheBiblatexMCPTests"
         )
     ]
