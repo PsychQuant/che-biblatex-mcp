@@ -4,3 +4,6 @@ Package.resolved
 *.xcodeproj
 *.xcworkspace
 DerivedData/
+
+# Spectra app data
+.spectra/
