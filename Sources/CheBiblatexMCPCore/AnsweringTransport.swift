@@ -9,8 +9,8 @@ import MCP
 /// `Server` cancels the requests that are still running when its input ends, so without this a client that sends
 /// a request and closes its side at once gets no answer.
 ///
-/// `Server` queues its refusals of messages that break the protocol, 1,024 at most, and drops the rest. After a flood
-/// of such messages this waits for refusals that never come, until the limit.
+/// `Server` queues its refusals of messages that break the protocol, 1,024 or 4 MiB at most, and drops the rest. After
+/// a flood of such messages this waits for refusals that never come, until the limit.
 actor AnsweringTransport: TransportWrapper {
     nonisolated let wrapped: any Transport
     private let limit: Duration

@@ -10,6 +10,7 @@ struct AnsweringTransportTests {
     private static let request = #"{"jsonrpc":"2.0","id":7,"method":"tools/list"}"#
     private static let cancellation = #"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7}}"#
 
+    /// The first case is the one of the spec. The others break the protocol, and `Server` answers them all the same.
     // spectra-scenario: stdio-server / A request that does not end / No answer within the limit
     @Test(arguments: [
         [request],
@@ -31,6 +32,7 @@ struct AnsweringTransportTests {
         await #expect(throws: MCPError.self) { try await receive(messages) }
     }
 
+    /// The first case is the one of the spec.
     // spectra-scenario: stdio-server / A cancelled request / Cancelled before the input ends
     @Test(arguments: [
         [request, cancellation],
@@ -46,7 +48,7 @@ struct AnsweringTransportTests {
         #expect(try await receive(messages) == messages)
     }
 
-    // spectra-scenario: stdio-server / A request that does not end / One answer for an id that is used twice
+    /// A client must not use an id twice, but when it does, both requests get an answer.
     @Test func `One answer does not stand for two requests with the same id`() async throws {
         let transport = AnsweringTransport(FinishedInput([Self.request, Self.request]), limit: .milliseconds(20))
         var messages = await transport.receive().makeAsyncIterator()

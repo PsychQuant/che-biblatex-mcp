@@ -11,13 +11,16 @@
 ### Changed
 - Requires macOS 15 and, to build, Swift 6.2.3, as `swift-sdk` 1.0.0 does. The protocol versions that clients can use are the same as before. 0.4.0 is the last version for macOS 14.
 - `isError` is left out when a tool call has not failed.
-- A request that the client cancels gets no answer; it used to get one. Cancelling does not stop a tool that has started: it runs to its end, and what it writes stays.
-- A request with the id of one that is still running gets -32600; both were answered.
-- A request is refused with -32602 when `progressToken` in its `_meta` is not a string or an integer, when the protocol version in its `_meta` is not a string or is empty, or when `task`, `inputResponses` or `requestState` of a tool call has the wrong type. These were ignored, and the request was answered. A request that names a protocol version in `_meta` that the server does not have, 2026-07-28 included, gets -32022 instead of an answer.
-- Other parameters that cannot be read give -32602 (was -32603).
-- A message that is JSON but breaks the protocol gives -32600: without `jsonrpc` or `method` (was -32700), or with an id that is null (was answered), or a fraction or of another type (was ignored). An error for a message without an id that can be read has a null id (was a random one).
-- In a batch with an item that cannot be read, that item gets -32600 and the others are carried out. The whole batch was refused.
+- A request that the client cancels gets no answer; it used to get one. As before, its tool can still run, also when the call was waiting for another one, and what the tool writes stays.
+- A request that names a protocol version in `_meta` that the server does not have, 2026-07-28 included, gets -32022. The name was ignored, and the request was answered.
 - The server exits with status 1 when it cannot read its input (was 0). When a client closes only the output, the server runs on until its input ends; it used to end with SIGPIPE at the next answer.
+- What happens to a message that breaks the protocol is left to `swift-sdk`, is not guaranteed, and can change with its version. These changes from 0.4.0 are known; the list is not complete:
+  - A request with the id of one that is still running gets -32600; both were answered.
+  - A request is refused with -32602 when `progressToken` in its `_meta` is not a string or an integer, when the protocol version in its `_meta` is not a string or is empty, or when `task`, `inputResponses` or `requestState` of a tool call has the wrong type. These were ignored, and the request was answered. Other parameters that cannot be read give -32602 (was -32603).
+  - A message that is JSON but breaks the protocol gives -32600: without `jsonrpc` or `method` (was -32700), or with an id that is null (was answered), or a fraction or of another type (was ignored).
+  - An error for a message without an id that can be read has a null id (was a random one). So has the error for a message with a `result` or an `error`, but no method, that cannot be read (had the id of the message).
+  - In a batch with an item that cannot be read, that item gets -32600 and the others are carried out. The whole batch was refused. An item with a `result` or an `error` that can be read, but no method, gets no answer; it made the whole batch fail.
+  - A request in a batch that also has an `error` that cannot be read, null included, gets -32600, and one that also has an `error` that can be read, or a `result`, null included, gets no answer. Neither is carried out; both were.
 
 ## [0.4.0] - 2026-03-06
 

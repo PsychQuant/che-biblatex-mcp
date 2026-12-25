@@ -127,7 +127,17 @@ struct StdioServerProcessTests {
         #expect(try server.finish() == 0)
     }
 
-    // spectra-scenario: stdio-server / A request cannot be carried out / Messages and errors
+    // spectra-scenario: stdio-server / A request cannot be carried out / Requests and errors
+    @Test(arguments: [
+        (#"{"jsonrpc":"2.0","id":9,"method":"no/such"}"#, -32601),
+        (#"{"jsonrpc":"2.0","id":9,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}"#, -32022),
+    ])
+    func `A request that cannot be carried out gets an error`(message: String, code: Int) throws {
+        try expectError(code, id: 9, for: message)
+    }
+
+    /// The spec leaves messages that break the protocol to the SDK. When this fails after an update of the SDK, the
+    /// changelog has to name the change.
     @Test(arguments: [
         ("not JSON", nil, -32700),
         (#"{"jsonrpc":"2.0","id":1.5,"method":"ping"}"#, nil, -32600),
@@ -136,47 +146,77 @@ struct StdioServerProcessTests {
         ("5", nil, -32600),
         (#"{"jsonrpc":"2.0","id":9}"#, 9, -32600),
         (#"{"jsonrpc":"2.0","id":9,"error":5}"#, nil, -32600),
-        (#"{"jsonrpc":"2.0","id":9,"method":"no/such"}"#, 9, -32601),
         (#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{}}"#, 9, -32602),
         (#"{"jsonrpc":"2.0","id":9,"method":"ping","params":{"_meta":{"progressToken":null}}}"#, 9, -32602),
         (#"{"jsonrpc":"2.0","id":9,"method":"ping","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":5}}}"#, 9, -32602),
         (#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"bib_validate","task":true}}"#, 9, -32602),
-        (#"{"jsonrpc":"2.0","id":9,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}"#, 9, -32022),
     ])
-    func `A message that cannot be carried out gets an error`(message: String, id: Int?, code: Int) throws {
+    func `The SDK refuses a message that breaks the protocol`(message: String, id: Int?, code: Int) throws {
+        try expectError(code, id: id, for: message)
+    }
+
+    /// Requires the error, and that it does not end the session.
+    private func expectError(_ code: Int, id: Int?, for message: String) throws {
         let server = try ServerProcess()
         try server.initialize()
         let answer = try server.answer(toLine: message)
         #expect(answer["id"] as? Int == id)
         #expect(answer["id"] != nil, "An answer without an id names it as null")
         #expect((answer["error"] as? [String: Any])?["code"] as? Int == code)
-
-        // The message did not end the session.
         #expect(try server.request("ping")["result"] != nil)
         #expect(try server.finish() == 0)
     }
 
-    // spectra-scenario: stdio-server / A batch / One item that cannot be read
-    @Test func `The other items of a batch are carried out when one cannot be read`() throws {
+    // spectra-scenario: stdio-server / A batch / Two requests in a batch
+    @Test func `Each request of a batch is answered`() throws {
+        try withEmptyBibFile { bibFile in
+            let server = try ServerProcess()
+            try server.initialize(protocolVersion: "2025-03-26")
+            let answers = try server.answers(toBatch: [
+                ["jsonrpc": "2.0", "id": 8, "method": "ping"], Self.addition(id: 9, to: bibFile),
+            ])
+            #expect(Set(answers.compactMap { $0["id"] as? Int }) == [8, 9])
+            #expect(answers.allSatisfy { $0["result"] != nil })
+            #expect(try String(contentsOf: bibFile, encoding: .utf8).contains("doe2020"))
+            #expect(try server.finish() == 0)
+        }
+    }
+
+    /// Also left to the SDK: it refuses the number and the request with an error, drops the request with a result, and
+    /// carries out the last one.
+    @Test func `The SDK carries out the other items of a batch with items that break the protocol`() throws {
+        try withEmptyBibFile { bibFile in
+            let server = try ServerProcess()
+            try server.initialize()
+            let answers = try server.answers(toBatch: [
+                5,
+                ["jsonrpc": "2.0", "id": 6, "method": "ping", "error": NSNull()],
+                ["jsonrpc": "2.0", "id": 7, "method": "ping", "result": NSNull()],
+                Self.addition(id: 9, to: bibFile),
+            ])
+            #expect(answers.count == 3)
+            for refused in [answers.first { $0["id"] is NSNull }, answers.first { $0["id"] as? Int == 6 }] {
+                #expect((refused?["error"] as? [String: Any])?["code"] as? Int == -32600)
+            }
+            #expect(answers.first { $0["id"] as? Int == 9 }?["result"] != nil)
+            #expect(try String(contentsOf: bibFile, encoding: .utf8).contains("doe2020"))
+            #expect(try server.finish() == 0)
+        }
+    }
+
+    private func withEmptyBibFile(_ body: (URL) throws -> Void) throws {
         let bibFile = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).bib")
         defer { try? FileManager.default.removeItem(at: bibFile) }
         try Data().write(to: bibFile)
-        let path = bibFile.path(percentEncoded: false)
-        let call: [String: Any] = ["jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": [
-            "name": "bib_add_entry", "arguments": [
-                "file_path": path, "entry_type": "article", "key": "doe2020", "fields": ["title": "A made-up title"],
-            ],
-        ]]
+        try body(bibFile)
+    }
 
-        let server = try ServerProcess()
-        try server.initialize()
-        let answers = try server.answers(toBatch: [5, call])
-        let refusal = try #require(answers.first { $0["id"] is NSNull })
-        #expect((refusal["error"] as? [String: Any])?["code"] as? Int == -32600)
-        #expect(answers.first { $0["id"] as? Int == 9 }?["result"] != nil)
-        #expect(answers.count == 2)
-        #expect(try String(contentsOf: bibFile, encoding: .utf8).contains("doe2020"))
-        #expect(try server.finish() == 0)
+    /// A call that adds the entry `doe2020`.
+    private static func addition(id: Int, to bibFile: URL) -> [String: Any] {
+        ["jsonrpc": "2.0", "id": id, "method": "tools/call", "params": ["name": "bib_add_entry", "arguments": [
+            "file_path": bibFile.path(percentEncoded: false), "entry_type": "article", "key": "doe2020",
+            "fields": ["title": "A made-up title"],
+        ]]]
     }
 
     // spectra-scenario: stdio-server / Text that looks like a data URL / The title of a new entry
@@ -249,8 +289,21 @@ struct BlockedToolTests {
         #expect(try server.finish() == 1)
     }
 
-    // spectra-scenario: stdio-server / An id that is in use / Two requests with one id
-    @Test func `An id is refused while its request is running`() throws {
+    /// Takes as long as the server waits, 30 seconds. The server writes why it ends to an error output that is closed.
+    // spectra-scenario: stdio-server / A request that does not end / A tool that does not end and a client that is gone
+    @Test func `The server reports a tool that does not end when its client is gone`() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let errors = Pipe()
+        let server = try ServerProcess(standardError: errors)
+        try server.initialize()
+        try server.send(call)
+        try server.stopReading()
+        try errors.fileHandleForReading.close()
+        #expect(try server.finish() == 1)
+    }
+
+    /// Two requests with one id break the protocol, so the spec leaves them to the SDK.
+    @Test func `The SDK refuses an id while its request is running`() throws {
         defer { try? FileManager.default.removeItem(at: folder) }
         let server = try ServerProcess()
         try server.initialize()
@@ -274,15 +327,13 @@ struct BlockedToolTests {
         let server = try ServerProcess()
         try server.initialize()
         try server.send(call)
-        // Opens only when the tool has the pipe open, so the tool is running.
-        let writer = try #require(server.poll { () -> Int32? in
-            let descriptor = open(pipe, O_WRONLY | O_NONBLOCK)
-            return descriptor >= 0 ? descriptor : nil
-        })
         try server.send(["jsonrpc": "2.0", "method": "notifications/cancelled", "params": ["requestId": 9]])
-        // Answered, so the cancellation before it has been read.
+        // Answered, so the cancellation before it has been carried out. The tool cannot end before the pipe has a
+        // writer, so it has no answer before that.
         #expect(try server.request("ping")["result"] != nil)
-        close(writer)
+        let writer = open(pipe, O_RDWR)
+        try #require(writer >= 0)
+        defer { close(writer) }
 
         // Tools run one at a time: when this one has an answer, the cancelled one has ended.
         let answer = try server.request("tools/call", params: ["name": "bib_list_entries", "arguments": [
@@ -309,12 +360,13 @@ private final class ServerProcess {
     private var lastID = 0
 
     /// - Parameter standardInput: What the server reads instead of the messages of this client.
-    init(standardInput: FileHandle? = nil) throws {
+    /// - Parameter standardError: Where the server writes its errors. Nobody reads them by default.
+    init(standardInput: FileHandle? = nil, standardError: Any = FileHandle.nullDevice) throws {
         process.executableURL = Bundle(for: ServerProcess.self).bundleURL
             .deletingLastPathComponent().appending(path: "CheBiblatexMCP")
         process.standardInput = standardInput ?? input
         process.standardOutput = output
-        process.standardError = FileHandle.nullDevice
+        process.standardError = standardError
         // A write to a server that has ended then throws, instead of ending the test run with SIGPIPE.
         _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
         try process.run()
@@ -384,20 +436,12 @@ private final class ServerProcess {
     /// Ends the server's input, unless that is done, and returns its exit status.
     func finish() throws -> Int32 {
         try input.fileHandleForWriting.close()
-        guard poll({ process.isRunning ? nil : true }) != nil else {
-            throw Failure(description: "The server did not exit at the end of input")
-        }
-        return process.terminationReason == .exit ? process.terminationStatus : -process.terminationStatus
-    }
-
-    /// Asks again and again until there is a value, or nil when the hang limit is reached.
-    func poll<Value>(_ value: () -> Value?) -> Value? {
         let deadline = Date(timeIntervalSinceNow: Self.hangLimit)
-        while Date() < deadline {
-            if let value = value() { return value }
+        while process.isRunning {
+            guard Date() < deadline else { throw Failure(description: "The server did not exit at the end of input") }
             Thread.sleep(forTimeInterval: 0.02)
         }
-        return nil
+        return process.terminationReason == .exit ? process.terminationStatus : -process.terminationStatus
     }
 
     /// How many times the kernel switched to one of the server's threads so far.
