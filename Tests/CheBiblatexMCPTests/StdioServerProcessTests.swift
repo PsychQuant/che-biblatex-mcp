@@ -364,7 +364,7 @@ struct BlockedToolTests {
 }
 
 /// One server process and the client side of its connection.
-private final class ServerProcess {
+final class ServerProcess {
     private struct Failure: Error, CustomStringConvertible {
         let description: String
     }

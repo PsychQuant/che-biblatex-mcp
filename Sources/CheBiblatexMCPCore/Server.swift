@@ -8,8 +8,15 @@ import MCP
 public actor CheBiblatexMCPServer {
     private let server: Server
     private let transport: AnsweringTransport
+    let fileLock: BibFileLock
 
     public init() async throws {
+        try await self.init(fileWait: .seconds(10))
+    }
+
+    /// - Parameter fileWait: How long a tool that writes waits for another program to release the file.
+    init(fileWait: Duration) async throws {
+        fileLock = BibFileLock(limit: fileWait)
         server = Server(
             name: "che-biblatex-mcp",
             version: "0.4.0",
@@ -265,7 +272,7 @@ public actor CheBiblatexMCPServer {
 
     // MARK: - Dispatch
 
-    private func handleToolCall(_ params: CallTool.Parameters) async throws -> CallTool.Result {
+    func handleToolCall(_ params: CallTool.Parameters) async throws -> CallTool.Result {
         do {
             switch params.name {
             case "bib_list_entries":
@@ -285,9 +292,9 @@ public actor CheBiblatexMCPServer {
             case "bib_diff_zotero":
                 return try handleDiffZotero(params)
             case "bib_fix_entry":
-                return try handleFixEntry(params)
+                return try holdingLockToApply(params) { try handleFixEntry(params) }
             case "bib_normalize":
-                return try handleNormalize(params)
+                return try holdingLockToApply(params) { try handleNormalize(params) }
             case "bib_import":
                 return try handleImport(params)
             default:
@@ -444,7 +451,7 @@ public actor CheBiblatexMCPServer {
             lineNumber: 0
         )
 
-        let result = try BibWriter.addEntry(to: filePath, entry: entry)
+        let result = try fileLock.hold(filePath) { try BibWriter.addEntry(to: filePath, entry: entry) }
 
         if result.isDuplicate {
             return CallTool.Result(
@@ -478,7 +485,9 @@ public actor CheBiblatexMCPServer {
             }
         }
 
-        try BibWriter.updateEntry(in: filePath, key: key, updatedFields: updatedFields)
+        try fileLock.hold(filePath) {
+            try BibWriter.updateEntry(in: filePath, key: key, updatedFields: updatedFields)
+        }
 
         let fieldList = updatedFields.keys.joined(separator: ", ")
         return CallTool.Result(
@@ -491,7 +500,7 @@ public actor CheBiblatexMCPServer {
         let filePath = params.arguments?["file_path"]?.stringValue ?? ""
         let key = params.arguments?["key"]?.stringValue ?? ""
 
-        try BibWriter.deleteEntry(in: filePath, key: key)
+        try fileLock.hold(filePath) { try BibWriter.deleteEntry(in: filePath, key: key) }
 
         return CallTool.Result(
             content: [.text("Deleted entry [\(key)] from \(filePath).")],
@@ -527,6 +536,14 @@ public actor CheBiblatexMCPServer {
     }
 
     // MARK: - APA Fix Handlers
+
+    /// Runs a fix handler, which reads and writes the file itself. With `apply` it writes, so it needs the lock.
+    private func holdingLockToApply(
+        _ params: CallTool.Parameters, _ handler: () throws -> CallTool.Result
+    ) throws -> CallTool.Result {
+        guard params.arguments?["apply"]?.boolValue == true else { return try handler() }
+        return try fileLock.hold(params.arguments?["file_path"]?.stringValue ?? "", handler)
+    }
 
     private func handleFixEntry(_ params: CallTool.Parameters) throws -> CallTool.Result {
         let filePath = params.arguments?["file_path"]?.stringValue ?? ""
@@ -646,7 +663,7 @@ public actor CheBiblatexMCPServer {
         lines.append(bibtex)
 
         if let path = filePath, !path.isEmpty {
-            let addResult = try BibWriter.addEntry(to: path, entry: finalEntry)
+            let addResult = try fileLock.hold(path) { try BibWriter.addEntry(to: path, entry: finalEntry) }
             if addResult.isDuplicate {
                 lines.append("\nSkipped (duplicate): [\(finalEntry.key)] already exists in \(path).")
             } else {

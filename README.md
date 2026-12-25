@@ -53,6 +53,7 @@ cp .build/release/CheBiblatexMCP ~/bin/
 - **Platform**: macOS 15+
 - **MCP SDK**: swift-sdk 1.0.x
 - **Current Version**: v0.4.0, the last one that runs on macOS 14
+- **Several sessions, one file** (after v0.4.0): the tools that write lock the `.bib` file, so that no session overwrites the change of another. A tool that cannot get the lock within 10 seconds answers with an error and writes nothing. This does not cover editors, sync programs and earlier versions of this server, which do not take the lock, nor a symbolic or hard link to the file.
 
 ## Version History
 
