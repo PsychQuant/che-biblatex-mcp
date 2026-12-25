@@ -123,7 +123,7 @@ code:
 ---
 ### Requirement: The server answers what it has read before it ends
 
-When its standard input ends while requests are running, the server SHALL answer them before it exits, except for the requests that the client has cancelled. It SHALL wait for these answers for at most 30 seconds and SHALL then exit with status 1, so that a request that does not end keeps no process running after its client is gone.
+When its standard input ends while requests are running, the server SHALL answer them before it exits, except for the requests that the client has cancelled. It SHALL wait for these answers for at most 30 seconds and SHALL then exit with status 1, so that a request that does not end keeps no process running after its client is gone, not even one whose tool is blocked.
 
 #### Scenario: The input ends while requests are running
 
@@ -143,9 +143,21 @@ When its standard input ends while requests are running, the server SHALL answer
 
 ##### Example: No answer within the limit
 
-- **GIVEN** a transport with a limit of 20 milliseconds that has read one request
+- **GIVEN** a transport with a limit of 20 milliseconds that has read one request, alone, next to a batch item that is not a message, or followed by a cancellation that the SDK does not accept
 - **WHEN** the input ends and nothing answers the request
-- **THEN** the end of the input arrives as an error, which ends the server with status 1
+- **THEN** the end of the input arrives as an error
+
+##### Example: A tool that does not end
+
+- **GIVEN** a server that has finished the handshake, and a tool call that is blocked
+- **WHEN** the client closes the input
+- **THEN** the server exits with status 1 after the limit
+
+##### Example: One answer for an id that is used twice
+
+- **GIVEN** a transport with a limit of 20 milliseconds that has read two requests with the same id
+- **WHEN** the input ends and one answer with that id is sent
+- **THEN** the end of the input arrives as an error
 
 #### Scenario: A cancelled request
 
@@ -154,7 +166,7 @@ When its standard input ends while requests are running, the server SHALL answer
 
 ##### Example: Cancelled before the input ends
 
-- **GIVEN** a transport that has read one request and its cancellation
+- **GIVEN** a transport that has read one request and its cancellation, in two messages, or in one batch that has the cancellation first
 - **WHEN** the input ends and nothing answers the request
 - **THEN** the input ends without an error
 
@@ -177,7 +189,7 @@ The server SHALL read a message whatever its length. The default limit of the SD
 ---
 ### Requirement: Failures are reported in the answer
 
-The result of a tool call that failed SHALL have `isError` set to true. A message that cannot be carried out SHALL be answered with a JSON-RPC error that has the id of the message, or null when the message has no id that can be read. Neither SHALL end the session.
+The result of a tool call that failed SHALL have `isError` set to true. A message that cannot be carried out SHALL be answered with a JSON-RPC error that has the id of the message, or null when the message has no id that can be read. This includes a request with the id of one that is still running. A message with a result or an error is itself an answer and gets none. None of these SHALL end the session.
 
 #### Scenario: A tool call fails
 
@@ -205,6 +217,17 @@ The result of a tool call that failed SHALL have `isError` set to true. A messag
 | A method that does not exist | that of the message | -32601 |
 | `tools/call` without a name | that of the message | -32602 |
 | `tools/list` for the protocol version 2026-07-28 in `_meta` | that of the message | -32022 |
+
+#### Scenario: An id that is in use
+
+- **WHEN** a client sends a request with the id of one that is still running
+- **THEN** the server refuses the second one and answers the first
+
+##### Example: Two requests with one id
+
+- **GIVEN** a server with a tool call that is blocked
+- **WHEN** the client sends a `ping` with the id of that call, and the tool call then goes on
+- **THEN** the server answers the `ping` with the error -32600, and then the tool call with its result
 
 ---
 ### Requirement: Text arguments are used as sent
