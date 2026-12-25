@@ -17,8 +17,15 @@ struct AnsweringTransportTests {
         [request, #"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7,"reason":5}}"#],
         [request, #"{"method":"notifications/cancelled","params":{"requestId":7}}"#],
         [request, #"{"jsonrpc":"2.0","id":8,"method":"notifications/cancelled","params":{"requestId":7}}"#],
+        [request, #"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7,"other":1e400}}"#],
         // The number is not a message, and the request is one.
         ["[5,\(request)]"],
+        // Requests as well: `Server` cannot read these errors as answers.
+        [#"{"jsonrpc":"2.0","id":7,"method":"tools/list","error":null}"#],
+        [#"{"jsonrpc":"2.0","id":7,"method":"tools/list","error":5}"#],
+        // Not a request, but refused with its id.
+        [#"{"jsonrpc":"2.0","id":7}"#],
+        [#"{"jsonrpc":"2.0","id":7,"method":5}"#],
     ])
     func `The end of the input becomes an error when a request has no answer`(messages: [String]) async throws {
         await #expect(throws: MCPError.self) { try await receive(messages) }
@@ -28,9 +35,12 @@ struct AnsweringTransportTests {
     @Test(arguments: [
         [request, cancellation],
         ["[\(cancellation),\(request)]"],
-        // Answers, which get no answer themselves.
+        [request, #"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7},"error":null}"#],
+        // Answers. Those that cannot be read are refused, but with a null id.
         [#"{"jsonrpc":"2.0","id":7,"method":"ping","result":{}}"#],
         [#"{"jsonrpc":"2.0","id":7,"error":{"code":0,"message":""}}"#],
+        [#"{"jsonrpc":"2.0","id":7,"error":5}"#],
+        [#"{"id":7,"result":{}}"#],
     ])
     func `Nothing holds the end of the input back when no request is open`(messages: [String]) async throws {
         #expect(try await receive(messages) == messages)

@@ -8,6 +8,9 @@ import MCP
 ///
 /// `Server` cancels the requests that are still running when its input ends, so without this a client that sends
 /// a request and closes its side at once gets no answer.
+///
+/// `Server` queues its refusals of messages that break the protocol, 1,024 at most, and drops the rest. After a flood
+/// of such messages this waits for refusals that never come, until the limit.
 actor AnsweringTransport: TransportWrapper {
     nonisolated let wrapped: any Transport
     private let limit: Duration
@@ -77,7 +80,7 @@ actor AnsweringTransport: TransportWrapper {
     private func waitForAnswers() async throws {
         guard !unanswered.isEmpty else { return }
         let timeout = Task {
-            try await Task.sleep(for: limit)
+            try await Task.sleep(for: limit, tolerance: .zero)
             self.resumeWaiting()
         }
         await withCheckedContinuation { allAnswered = $0 }
@@ -89,30 +92,44 @@ actor AnsweringTransport: TransportWrapper {
     }
 }
 
-/// Which request a JSON-RPC message opens, answers or cancels, read as `Server` reads it.
+/// Which request a JSON-RPC message opens, answers or cancels.
+///
+/// Reads messages with the types of the SDK, so that it takes them for what `Server` takes them for. A message with an
+/// id gets an answer, if only an error, unless it is an answer itself.
 private struct Envelope: Decodable {
-    /// A request that gets an answer, if only an error.
     let openedID: ID?
     let answeredID: ID?
     let cancelledID: ID?
 
+    /// A method and a notification with any content, as `Server` reads a message before it looks at the name.
+    private enum AnyCall: MCP.Method {
+        static let name = ""
+        typealias Parameters = Value
+        typealias Result = Value
+    }
+    private enum AnyNotice: MCP.Notification {
+        static let name = ""
+        typealias Parameters = Value
+    }
+
     private enum CodingKeys: CodingKey {
-        case jsonrpc, id, method, params, result, error
+        case id, method, result, error
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let id = try? container.decode(ID.self, forKey: .id)
         let method = try? container.decode(String.self, forKey: .method)
-        // `Server` ignores the method of an answer.
-        let isAnswer = container.contains(.result) || container.contains(.error)
-        openedID = method != nil && !isAnswer ? id : nil
+        // With a method, `Server` takes it for an answer only when it can read the result or the error.
+        let isAnswer = (container.contains(.result) || container.contains(.error))
+            && (method == nil || (try? Response<AnyCall>(from: decoder)) != nil)
+        openedID = isAnswer ? nil : id
         answeredID = isAnswer ? id : nil
-        // `Server` cancels nothing when the notification has an id, lacks the version or cannot be read.
-        let isCancellation = method == CancelledNotification.name && !isAnswer && !container.contains(.id)
-            && (try? container.decode(String.self, forKey: .jsonrpc)) == "2.0"
-        cancelledID = isCancellation
-            ? (try? container.decode(CancelledNotification.Parameters.self, forKey: .params))?.requestID : nil
+        if method == CancelledNotification.name, (try? Message<AnyNotice>(from: decoder)) != nil {
+            cancelledID = (try? Message<CancelledNotification>(from: decoder))?.params.requestID
+        } else {
+            cancelledID = nil
+        }
     }
 
     /// The messages in `data`, which holds one message or a batch, without those that cannot be read.

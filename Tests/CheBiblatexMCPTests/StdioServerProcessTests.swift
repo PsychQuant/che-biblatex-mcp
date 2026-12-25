@@ -73,6 +73,27 @@ struct StdioServerProcessTests {
         #expect(try server.finish() == 0)
     }
 
+    // spectra-scenario: stdio-server / A client that reads late / Sixty lists of the tools
+    @Test func `Answers stay whole when the client reads late`() throws {
+        let server = try ServerProcess()
+        try server.initialize()
+        for id in 100..<160 { try server.send(["jsonrpc": "2.0", "id": id, "method": "tools/list"]) }
+        Thread.sleep(forTimeInterval: 1)
+        let answers = try (0..<60).map { _ in try server.nextAnswer() }
+        #expect(Set(answers.compactMap { $0["id"] as? Int }) == Set(100..<160))
+        #expect(answers.allSatisfy { $0["result"] != nil })
+        #expect(try server.finish() == 0)
+    }
+
+    // spectra-scenario: stdio-server / A message without its newline / The end in the middle of a line
+    @Test func `A last line without its newline is not a message`() throws {
+        let server = try ServerProcess()
+        let answers = try server.answers(
+            toLast: [ServerProcess.initialization(id: 1)], unfinished: #"{"jsonrpc":"2.0","id":2,"method":"ping"}"#)
+        #expect(answers.map { $0["id"] as? Int } == [1])
+        #expect(try server.finish() == 0)
+    }
+
     // spectra-scenario: stdio-server / A long message / Longer than the SDK's default limit
     @Test func `A message longer than 16 MiB is answered`() throws {
         let server = try ServerProcess()
@@ -110,9 +131,16 @@ struct StdioServerProcessTests {
     @Test(arguments: [
         ("not JSON", nil, -32700),
         (#"{"jsonrpc":"2.0","id":1.5,"method":"ping"}"#, nil, -32600),
+        (#"{"jsonrpc":"2.0","id":null,"method":"ping"}"#, nil, -32600),
         (#"{"id":9,"method":"ping"}"#, 9, -32600),
+        ("5", nil, -32600),
+        (#"{"jsonrpc":"2.0","id":9}"#, 9, -32600),
+        (#"{"jsonrpc":"2.0","id":9,"error":5}"#, nil, -32600),
         (#"{"jsonrpc":"2.0","id":9,"method":"no/such"}"#, 9, -32601),
         (#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{}}"#, 9, -32602),
+        (#"{"jsonrpc":"2.0","id":9,"method":"ping","params":{"_meta":{"progressToken":null}}}"#, 9, -32602),
+        (#"{"jsonrpc":"2.0","id":9,"method":"ping","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":5}}}"#, 9, -32602),
+        (#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"bib_validate","task":true}}"#, 9, -32602),
         (#"{"jsonrpc":"2.0","id":9,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}"#, 9, -32022),
     ])
     func `A message that cannot be carried out gets an error`(message: String, id: Int?, code: Int) throws {
@@ -125,6 +153,29 @@ struct StdioServerProcessTests {
 
         // The message did not end the session.
         #expect(try server.request("ping")["result"] != nil)
+        #expect(try server.finish() == 0)
+    }
+
+    // spectra-scenario: stdio-server / A batch / One item that cannot be read
+    @Test func `The other items of a batch are carried out when one cannot be read`() throws {
+        let bibFile = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).bib")
+        defer { try? FileManager.default.removeItem(at: bibFile) }
+        try Data().write(to: bibFile)
+        let path = bibFile.path(percentEncoded: false)
+        let call: [String: Any] = ["jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": [
+            "name": "bib_add_entry", "arguments": [
+                "file_path": path, "entry_type": "article", "key": "doe2020", "fields": ["title": "A made-up title"],
+            ],
+        ]]
+
+        let server = try ServerProcess()
+        try server.initialize()
+        let answers = try server.answers(toBatch: [5, call])
+        let refusal = try #require(answers.first { $0["id"] is NSNull })
+        #expect((refusal["error"] as? [String: Any])?["code"] as? Int == -32600)
+        #expect(answers.first { $0["id"] as? Int == 9 }?["result"] != nil)
+        #expect(answers.count == 2)
+        #expect(try String(contentsOf: bibFile, encoding: .utf8).contains("doe2020"))
         #expect(try server.finish() == 0)
     }
 
@@ -166,7 +217,7 @@ struct StdioServerProcessTests {
         let text = try #require((call["content"] as? [[String: Any]])?.first?["text"] as? String)
         #expect(text.contains("[doe2020]"))
         #expect(text.contains("A made-up title"))
-        #expect(call["isError"] as? Bool != true)
+        #expect(call["isError"] == nil)
         #expect(try server.finish() == 0)
     }
 }
@@ -213,6 +264,30 @@ struct BlockedToolTests {
         defer { close(writer) }
         let answer = try server.nextAnswer()
         #expect(answer["id"] as? Int == 9)
+        #expect(answer["result"] != nil)
+        #expect(try server.finish() == 0)
+    }
+
+    // spectra-scenario: stdio-server / A request is cancelled while its tool runs / The next call is answered first
+    @Test func `A cancelled request gets no answer`() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let server = try ServerProcess()
+        try server.initialize()
+        try server.send(call)
+        // Opens only when the tool has the pipe open, so the tool is running.
+        let writer = try #require(server.poll { () -> Int32? in
+            let descriptor = open(pipe, O_WRONLY | O_NONBLOCK)
+            return descriptor >= 0 ? descriptor : nil
+        })
+        try server.send(["jsonrpc": "2.0", "method": "notifications/cancelled", "params": ["requestId": 9]])
+        // Answered, so the cancellation before it has been read.
+        #expect(try server.request("ping")["result"] != nil)
+        close(writer)
+
+        // Tools run one at a time: when this one has an answer, the cancelled one has ended.
+        let answer = try server.request("tools/call", params: ["name": "bib_list_entries", "arguments": [
+            "file_path": folder.appending(path: "empty.bib").path(percentEncoded: false),
+        ]])
         #expect(answer["result"] != nil)
         #expect(try server.finish() == 0)
     }
@@ -281,16 +356,25 @@ private final class ServerProcess {
     }
 
     /// Sends the messages and the end of input together, and returns everything the server still answers.
-    func answers(toLast messages: [[String: Any]]) throws -> [[String: Any]] {
+    ///
+    /// - Parameter unfinished: Text after the last newline.
+    func answers(toLast messages: [[String: Any]], unfinished: String = "") throws -> [[String: Any]] {
         try input.fileHandleForWriting.write(contentsOf: messages.reduce(into: Data()) { data, message in
             data += try JSONSerialization.data(withJSONObject: message) + Data("\n".utf8)
-        })
+        } + Data(unfinished.utf8))
         try input.fileHandleForWriting.close()
         var answers: [[String: Any]] = []
         while let line = try readLine() {
             answers.append(try #require(try JSONSerialization.jsonObject(with: line) as? [String: Any]))
         }
         return answers
+    }
+
+    func answers(toBatch items: [Any]) throws -> [[String: Any]] {
+        try input.fileHandleForWriting.write(
+            contentsOf: JSONSerialization.data(withJSONObject: items) + Data("\n".utf8))
+        let line = try #require(try readLine(), "The server closed its output")
+        return try #require(try JSONSerialization.jsonObject(with: line) as? [[String: Any]])
     }
 
     func stopReading() throws {
@@ -300,12 +384,20 @@ private final class ServerProcess {
     /// Ends the server's input, unless that is done, and returns its exit status.
     func finish() throws -> Int32 {
         try input.fileHandleForWriting.close()
-        let deadline = Date(timeIntervalSinceNow: Self.hangLimit)
-        while process.isRunning {
-            guard Date() < deadline else { throw Failure(description: "The server did not exit at the end of input") }
-            Thread.sleep(forTimeInterval: 0.02)
+        guard poll({ process.isRunning ? nil : true }) != nil else {
+            throw Failure(description: "The server did not exit at the end of input")
         }
         return process.terminationReason == .exit ? process.terminationStatus : -process.terminationStatus
+    }
+
+    /// Asks again and again until there is a value, or nil when the hang limit is reached.
+    func poll<Value>(_ value: () -> Value?) -> Value? {
+        let deadline = Date(timeIntervalSinceNow: Self.hangLimit)
+        while Date() < deadline {
+            if let value = value() { return value }
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        return nil
     }
 
     /// How many times the kernel switched to one of the server's threads so far.
@@ -335,7 +427,7 @@ private final class ServerProcess {
                 return Data(unread[..<newline])
             }
             var descriptor = pollfd(fd: output.fileHandleForReading.fileDescriptor, events: Int16(POLLIN), revents: 0)
-            let ready = poll(&descriptor, 1, Int32(Self.hangLimit * 1000))
+            let ready = Darwin.poll(&descriptor, 1, Int32(Self.hangLimit * 1000))
             if ready < 0, errno == EINTR { continue }
             guard ready > 0 else { throw Failure(description: "The server did not answer") }
             let chunk = output.fileHandleForReading.availableData
